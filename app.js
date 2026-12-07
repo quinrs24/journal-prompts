@@ -162,7 +162,7 @@ function groupSessionAnswers(session,rows){
  const prompts=new Map();for(const entry of session.entries){const key=normalizePrompt(entry.prompt);if(key&&!prompts.has(key))prompts.set(key,entry.prompt);}
  const groups=[];
  for(const [key,prompt] of prompts){
-  const matches=rows.filter(row=>normalizePrompt(row[2])===key).sort((a,b)=>String(b[1]).localeCompare(String(a[1])));
+  const matches=rows.filter(row=>normalizePrompt(row[2])===key&&String(row[3]||'').trim());
   if(matches.length)groups.push({prompt,matches});
  }
  return groups;
@@ -175,15 +175,15 @@ $('saveReviewShow').addEventListener('click',()=>{
  for(const {prompt,matches} of pendingReviewGroups){
   const group=document.createElement('section');group.className='review-group';
   const heading=document.createElement('h3');heading.textContent=prompt;group.append(heading);
-  for(const row of matches){
-   const card=document.createElement('article');card.className='entry';
-   const time=document.createElement('strong'),date=new Date(row[1]);
-   time.textContent=Number.isNaN(date.getTime())?'Saved entry':date.toLocaleString(undefined,{year:'numeric',month:'long',day:'numeric',hour:'numeric',minute:'2-digit'});
-   const answer=document.createElement('p');answer.className='past-answer-text';answer.textContent=row[3]||'(No written response)';card.append(time,answer);group.append(card);
-  }
+  // Pick one written answer per distinct prompt, once per review.
+  const row=matches[Math.floor(Math.random()*matches.length)];
+  const card=document.createElement('article');card.className='entry';
+  const time=document.createElement('strong'),date=new Date(row[1]);
+  time.textContent=Number.isNaN(date.getTime())?'Saved entry':date.toLocaleString(undefined,{year:'numeric',month:'long',day:'numeric',hour:'numeric',minute:'2-digit'});
+  const answer=document.createElement('p');answer.className='past-answer-text';answer.textContent=row[3];card.append(time,answer);group.append(card);
   list.append(group);
  }
- $('saveReviewMessage').textContent='Here are your past answers. Save your session whenever you’re ready.';
+ $('saveReviewMessage').textContent='Here’s one past answer for each question you’ve answered before. Save your session whenever you’re ready.';
  $('saveReviewShow').hidden=true;$('saveReviewSkip').hidden=true;$('saveReviewConfirm').hidden=false;
  $('saveReviewConfirm').focus({preventScroll:true});
 });
@@ -355,43 +355,40 @@ async function openPastAnswers(promptText){
 // "On This Day" browsing uses the same private future-only answer index.
 function calendarShift(date,months,days=0){const d=new Date(date.getFullYear(),date.getMonth(),date.getDate());if(months){const day=d.getDate();d.setDate(1);d.setMonth(d.getMonth()+months);d.setDate(Math.min(day,new Date(d.getFullYear(),d.getMonth()+1,0).getDate()));}if(days)d.setDate(d.getDate()+days);return d;}
 function localDay(date){return date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-'+String(date.getDate()).padStart(2,'0')}
-let memoryGroups=[];let memoriesRequest=0;
+let memoriesRequest=0;
 function resetMemoryView(message){
- const box=$('memoryEntries'),button=$('toggleMemories');
- box.replaceChildren();box.classList.add('hidden');
- button.hidden=true;button.textContent='View past entries';button.setAttribute('aria-expanded','false');
+ $('memoryEntries').replaceChildren();
  $('memoryStatus').textContent=message;
 }
-function fillMemoryEntries(){
+function fillMemoryEntries(groups){
  const box=$('memoryEntries');box.replaceChildren();
- for(const {label,date,matches} of memoryGroups){
-  const section=document.createElement('section');section.className='memory-group';
-  const heading=document.createElement('h3');heading.textContent=label;section.append(heading);
-  const dateLabel=document.createElement('p');dateLabel.className='note';dateLabel.textContent=date.toLocaleDateString(undefined,{month:'long',day:'numeric',year:'numeric'});section.append(dateLabel);
-  for(const r of matches){const card=document.createElement('article');card.className='entry';const prompt=document.createElement('strong');prompt.textContent=r[2]||'Untitled prompt';const answer=document.createElement('p');answer.className='past-answer-text';answer.textContent=r[3]||'(No written response)';card.append(prompt,answer);if(r[2])card.append(answerNowButton(r[2]));section.append(card);}
+ for(const {label,date,matches} of groups){
+  // Native disclosure controls are independent and collapsed on every visit.
+  const section=document.createElement(matches.length?'details':'section');section.className='memory-group';
+  const header=document.createElement(matches.length?'summary':'div');header.className='memory-heading';
+  const heading=document.createElement('span');heading.className='memory-label';heading.textContent=label;
+  const dateLabel=document.createElement('span');dateLabel.className='memory-meta';dateLabel.textContent=date.toLocaleDateString(undefined,{month:'long',day:'numeric',year:'numeric'})+' · '+(matches.length?matches.length+' '+(matches.length===1?'entry':'entries'):'No entries');
+  header.append(heading,dateLabel);section.append(header);
+  if(matches.length){
+   const entries=document.createElement('div');entries.className='memory-content';
+   for(const r of matches){const card=document.createElement('article');card.className='entry';const prompt=document.createElement('strong');prompt.textContent=r[2]||'Untitled prompt';const answer=document.createElement('p');answer.className='past-answer-text';answer.textContent=r[3]||'(No written response)';card.append(prompt,answer);if(r[2])card.append(answerNowButton(r[2]));entries.append(card);}
+   section.append(entries);
+  }
   box.append(section);
  }
 }
-$('toggleMemories').addEventListener('click',()=>{
- if(!memoryGroups.length)return;
- const button=$('toggleMemories'),box=$('memoryEntries');
- const expand=button.getAttribute('aria-expanded')!=='true';
- if(expand)fillMemoryEntries();else box.replaceChildren();
- box.classList.toggle('hidden',!expand);button.setAttribute('aria-expanded',String(expand));
- button.textContent=expand?'Hide past entries':'View past entries';
-});
 async function renderMemories(){
- const request=++memoriesRequest;memoryGroups=[];
+ const request=++memoriesRequest;
  resetMemoryView(accessToken?'Looking through your saved entries…':'Connect Google in Settings to view memories.');
  if(!accessToken)return;
  try{
   const rows=await readIndexRows();if(request!==memoriesRequest||$('memories').classList.contains('hidden'))return;
-  const today=new Date();const groups=[['A week ago',calendarShift(today,0,-7)],['One month ago',calendarShift(today,-1)],['Six months ago',calendarShift(today,-6)],['A year ago',calendarShift(today,-12)]];
-  memoryGroups=groups.map(([label,date])=>({label,date,matches:rows.filter(r=>{const d=new Date(r[1]);return !Number.isNaN(d.getTime())&&localDay(d)===localDay(date)})})).filter(group=>group.matches.length>0);
-  const total=memoryGroups.reduce((sum,group)=>sum+group.matches.length,0);
-  $('memoryStatus').textContent=total?'You have '+total+' past '+(total===1?'entry':'entries')+' to revisit.':'No past entries to revisit for these dates yet.';
-  $('toggleMemories').hidden=total===0;
- }catch(e){if(request!==memoriesRequest||$('memories').classList.contains('hidden'))return;memoryGroups=[];resetMemoryView('Could not load memories: '+e.message);}
+  const today=new Date();const dates=[['One month ago',calendarShift(today,-1)],['Six months ago',calendarShift(today,-6)],['One year ago',calendarShift(today,-12)]];
+  const groups=dates.map(([label,date])=>({label,date,matches:rows.filter(r=>{const d=new Date(r[1]);return !Number.isNaN(d.getTime())&&localDay(d)===localDay(date)})}));
+  const total=groups.reduce((sum,group)=>sum+group.matches.length,0);
+  $('memoryStatus').textContent=total?'Choose a date to revisit your entries.':'No past entries to revisit for these dates yet.';
+  fillMemoryEntries(groups);
+ }catch(e){if(request!==memoriesRequest||$('memories').classList.contains('hidden'))return;resetMemoryView('Could not load memories: '+e.message);}
 }
 $('pastAnswersClose').addEventListener('click',()=>$('pastAnswersOverlay').classList.add('hidden'));
 $('pastAnswersOverlay').addEventListener('click',e=>{if(e.target===$('pastAnswersOverlay'))$('pastAnswersOverlay').classList.add('hidden')});
